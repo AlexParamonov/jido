@@ -30,6 +30,6 @@ from `jido.thread`.
 ### jido.conversation.I3 — Encode a Session for identity use
 
 - **scope:** `Jido.Session.encode_for_runic/1`
-- **must:** Return the portable document for a valid Session, whatever the length of its history: a document larger than one canonical identity document is hashed as a bounded content reference by `jido.execution`. Return a tagged error for an invalid Session and for document values that have no portable identity at all.
+- **must:** Return the portable document for a valid Session, whatever the length of its history: a document over the local identity bound is referenced by `jido.execution`, which does not inspect what a reference holds. Return a tagged error for an invalid Session and for a document value that has no portable identity and stays in the document.
 - **kind:** persisted-format
 - **status:** active

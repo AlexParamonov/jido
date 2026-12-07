@@ -1,9 +1,9 @@
 defmodule Jido.Exec.IdentityBoundTest do
   @moduledoc """
-  A fact's identity document is the fact value itself while it fits Jido's identity
-  bound. A larger value becomes one bounded content reference so that every Jido
-  fact payload digest, and the Runic Join of a few of them, always encodes.
-  See obligation `jido.execution.I26`.
+  A fact's identity document is the fact value itself while that whole document fits
+  Jido's identity bound. A larger value is referenced field by field, and every field is
+  referenced when those references do not fit together, so every Jido fact payload digest,
+  and the Runic Join of up to 12 of them, always encodes. See obligation `jido.execution.I26`.
   """
 
   use Covenant.Case, component: "jido.execution", async: true
@@ -11,6 +11,8 @@ defmodule Jido.Exec.IdentityBoundTest do
   alias Jido.Exec
   alias Jido.Exec.Fact
   alias Jido.Exec.Fact.LocalValue
+  alias Jido.Flow
+  alias Jido.Flow.Ref
   alias Jido.Session
   alias Jido.Test.Conversation
   alias Runic.Identity.Canonical
@@ -21,6 +23,8 @@ defmodule Jido.Exec.IdentityBoundTest do
   @identity_bound 8_192
   @canonical_limit 100_000
   @epoch 1_700_000_000_000
+  # A field that fits the bound on its own; two of them do not.
+  @field_items 6_000
 
   defmodule Carry do
     use Jido.Action,
@@ -45,6 +49,20 @@ defmodule Jido.Exec.IdentityBoundTest do
     @impl true
     def run(%{left: %{document: left}, right: %{document: right}}, _context) do
       {:ok, %{left_entries: length(left["thread"]["entries"]), right_entries: length(right["thread"]["entries"])}}
+    end
+  end
+
+  defmodule WideBranch do
+    use Jido.Action,
+      id: "jido/test/exec/identity-bound/wide-branch",
+      name: "identity_bound_wide_branch",
+      description: "Carry one document onward and defer one oversized effect",
+      schema: Jido.Joi.map(),
+      output_schema: Jido.Joi.map()
+
+    @impl true
+    def run(%{index: index, document: document, payload: payload}, _context) do
+      {:ok, %{index: index, document: document}, [%{index: index, payload: payload}]}
     end
   end
 
@@ -105,6 +123,53 @@ defmodule Jido.Exec.IdentityBoundTest do
 
     refute fact.payload_digest ==
              RunicFact.new(value: Fact.localize(turn_fact(20, 1_001)), ancestry: {:node, "parent"}).payload_digest
+  end
+
+  @tag obligation: "jido.execution.I26"
+  test "a fact whose fields each fit the bound is bounded as a whole too" do
+    # Bounding each field changes nothing here: every field fits on its own and only
+    # the fact as a whole is over the bound, which is the shape a wide Join multiplies.
+    value = %{
+      value: %{document: list_with_items(@field_items)},
+      effects: [%{payload: list_with_items(@field_items)}],
+      control: :none
+    }
+
+    assert encodes?(value.value, @identity_bound)
+    assert encodes?(value.effects, @identity_bound)
+    refute encodes?(value, @identity_bound)
+
+    localized = Fact.localize(value)
+
+    # The envelope keeps its keys, so Runic still projects the component ports, and the
+    # fact document stays inside the bound one fact contributes to a Join.
+    assert Enum.sort(Map.keys(localized)) == [:control, :effects, :value]
+    assert encodes?(payload_document(localized), @identity_bound + 32)
+    assert Fact.value(RunicFact.new(value: localized, ancestry: {:node, "parent"})) === value
+  end
+
+  @tag obligation: "jido.execution.I26"
+  test "a wide Join of facts that are over the bound together settles with every branch" do
+    document = Conversation.document(14, 400)
+    payload = list_with_items(@field_items)
+    width = 10
+    names = for(index <- 1..width, do: branch_name(index, width))
+    branch_fact = %{value: %{index: 1, document: document}, effects: [%{index: 1, payload: payload}], control: :none}
+
+    # Each branch's fact is over the fact bound while each field of it is inside, and the
+    # ten of them together are over Runic's document limit.
+    assert encodes?(%{index: 1, document: document}, @identity_bound)
+    assert encodes?([%{index: 1, payload: payload}], @identity_bound)
+    refute encodes?(branch_fact, @identity_bound)
+    refute encodes?(List.duplicate(branch_fact, width), @canonical_limit)
+
+    assert {:ok, %{carried: carried}, effects} =
+             Exec.run(wide_branch_flow(width), %{document: document, payload: payload})
+
+    # Every branch's value, deferred effect and control port reached the Flow output.
+    assert carried == Map.new(Enum.zip(names, 1..width))
+    assert Enum.map(effects, & &1.index) == Enum.to_list(1..width)
+    assert Enum.all?(effects, &(&1.payload === payload))
   end
 
   @tag obligation: "jido.execution.I26"
@@ -182,6 +247,26 @@ defmodule Jido.Exec.IdentityBoundTest do
       control: :none
     }
   end
+
+  # `width` independent branches whose facts the Flow `output` node joins, named so that
+  # canonical component order is branch order.
+  defp wide_branch_flow(width) do
+    Flow.new!(%{
+      name: "identity_bound_wide_branch",
+      components:
+        for index <- 1..width do
+          %{
+            kind: :step,
+            name: branch_name(index, width),
+            action: WideBranch,
+            params: %{index: index, document: Ref.input(:document), payload: Ref.input(:payload)}
+          }
+        end,
+      output: %{carried: Map.new(1..width, &{branch_name(&1, width), Ref.result(branch_name(&1, width), :index)})}
+    })
+  end
+
+  defp branch_name(index, width), do: "carry" <> String.pad_leading("#{index}", String.length("#{width}"), "0")
 
   # Same content, every map rebuilt from its pairs in the opposite order.
   defp rebuilt_in_other_order(value) when is_map(value) and not is_struct(value) do
