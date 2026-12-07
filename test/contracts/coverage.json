@@ -1,9 +1,9 @@
 {
   "apps": {
     "jido": {
-      "active": 149,
+      "active": 151,
       "coverage": 1.0,
-      "covered": 149
+      "covered": 151
     },
     "jido.action": {
       "active": 8,
@@ -3693,10 +3693,10 @@
       }
     },
     "jido.conversation": {
-      "active": 2,
+      "active": 3,
       "app": "jido",
       "coverage": 1.0,
-      "covered": 2,
+      "covered": 3,
       "form": "light",
       "obligations": {
         "jido.conversation.I1": {
@@ -3727,6 +3727,16 @@
             "test decode returns tagged errors for malformed Threads and unsupported versions",
             "test version 1 accepts both field key forms and equal duplicates",
             "test version 1 rejects conflicting keys, false defaults, and document struct markers"
+          ]
+        },
+        "jido.conversation.I3": {
+          "failing": 0,
+          "kind": "persisted_format",
+          "passing": 1,
+          "status": "active",
+          "testable": true,
+          "tests": [
+            "test encode_for_runic rejects values Runic cannot represent, not a long history"
           ]
         }
       }
@@ -3997,10 +4007,10 @@
       }
     },
     "jido.execution": {
-      "active": 8,
+      "active": 9,
       "app": "jido",
       "coverage": 1.0,
-      "covered": 8,
+      "covered": 9,
       "form": "light",
       "obligations": {
         "jido.execution.I17": {
@@ -4132,6 +4142,23 @@
           "testable": true,
           "tests": [
             "test supports?/2 accepts only host-supplied capabilities"
+          ]
+        },
+        "jido.execution.I26": {
+          "failing": 0,
+          "kind": "persisted_format",
+          "passing": 8,
+          "status": "active",
+          "testable": true,
+          "tests": [
+            "test a Join of long conversation documents settles and keeps both histories",
+            "test a durable execution resumes a fact whose identity is a bounded reference",
+            "test a fact at the bound keeps its structural identity and one over does not",
+            "test a fact inside the bound keeps the identity digest recorded before the bound",
+            "test a portable Session struct carrier stays inside the identity bound",
+            "test an oversized fact becomes one bounded reference and keeps its full value",
+            "test one value gets one identity however its fields were built",
+            "test the bound does not hide a document Runic cannot represent"
           ]
         }
       }
@@ -7292,8 +7319,8 @@
   },
   "covenant": "0.2.0",
   "totals": {
-    "active": 301,
+    "active": 303,
     "coverage": 1.0,
-    "covered": 301
+    "covered": 303
   }
 }

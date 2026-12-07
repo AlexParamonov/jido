@@ -26,3 +26,10 @@ from `jido.thread`.
 - **must:** Enforce portable Session invariants in Agent state. Read supported version 1 fields and defaults. Return a tagged error for conflicting fields and malformed nested data.
 - **kind:** persisted-format
 - **status:** active
+
+### jido.conversation.I3 — Encode a Session for identity use
+
+- **scope:** `Jido.Session.encode_for_runic/1`
+- **must:** Return the portable document for a valid Session, whatever the length of its history: a document larger than one canonical identity document is hashed as a bounded content reference by `jido.execution`. Return a tagged error for an invalid Session and for document values that have no portable identity at all.
+- **kind:** persisted-format
+- **status:** active

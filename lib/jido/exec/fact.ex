@@ -18,11 +18,17 @@ defmodule Jido.Exec.Fact do
 
   alias Jido.Exec.Fact.LocalValue
   alias Runic.Identity
+  alias Runic.Identity.{Canonical, CanonicalError}
   alias Runic.Workflow.Fact
   alias Runic.Workflow.SingleOutput.{Context, Result}
 
   @local_identity %{jido: %{identity_mode: :local}}
   @max_local_depth 32
+  # A fact's identity document is its value while the value fits this bound, and a
+  # larger value is referenced instead of expanded. 8_192 keeps 12 bounded facts
+  # inside Runic.Identity.Canonical's 100_000-item document limit, which is what a
+  # Runic Join of one Turn's facts has to satisfy.
+  @max_identity_items 8_192
 
   @doc false
   @spec child(Fact.t(), keyword()) :: Fact.t()
@@ -64,39 +70,75 @@ defmodule Jido.Exec.Fact do
     Map.update(meta, :jido, %{identity_mode: :local}, &Map.put(&1, :identity_mode, :local))
   end
 
-  defp wrap(value), do: wrap(value, 0)
+  defp wrap(value) do
+    rewritten = rewrite(value, 0)
 
-  defp wrap(value, _depth)
+    if identity_fits?(rewritten),
+      do: rewritten,
+      else: bound_fields(value)
+  end
+
+  # A map keeps its keys: Runic projects a component's value, effects and control
+  # ports from the fact value, and Jido reads that envelope back. Every value that
+  # does not fit the bound becomes one bounded content reference. A value that is
+  # not a map has no such contract, so it becomes one reference as a whole.
+  defp bound_fields(value) when is_map(value) and not is_struct(value) do
+    Map.new(value, fn {key, field} -> {key, bounded_field(field)} end)
+  end
+
+  defp bound_fields(value), do: local_value(value)
+
+  defp bounded_field(field) do
+    rewritten = rewrite(field, 1)
+    if identity_fits?(rewritten), do: rewritten, else: local_value(field)
+  end
+
+  # Only exceeding the identity item bound makes a value a reference. Runic's own
+  # byte and depth limits, and a value it cannot represent at all, have to fail
+  # where they fail today, with their original cause: a durable Turn reports an
+  # oversized fact rather than carrying a reference into Agent state.
+  defp identity_fits?(value) do
+    _ = Canonical.encode!(value, max_items: @max_identity_items)
+    true
+  rescue
+    error in CanonicalError ->
+      case error.reason do
+        {:limit, :item_count, _} -> false
+        _reason -> reraise error, __STACKTRACE__
+      end
+  end
+
+  defp rewrite(value, _depth)
        when is_nil(value) or is_boolean(value) or is_integer(value) or is_float(value) or
               is_binary(value) or is_atom(value),
        do: value
 
-  defp wrap(%Identity{} = value, _depth), do: value
-  defp wrap(%LocalValue{} = value, _depth), do: value
-  defp wrap(value, depth) when depth >= @max_local_depth, do: local_value(value)
+  defp rewrite(%Identity{} = value, _depth), do: value
+  defp rewrite(%LocalValue{} = value, _depth), do: value
+  defp rewrite(value, depth) when depth >= @max_local_depth, do: local_value(value)
 
-  defp wrap(%_{} = value, _depth) do
+  defp rewrite(%_{} = value, _depth) do
     if portable_struct?(value), do: value, else: local_value(value)
   end
 
-  defp wrap(value, depth) when is_list(value) do
+  defp rewrite(value, depth) when is_list(value) do
     if List.improper?(value),
       do: local_value(value),
-      else: Enum.map(value, &wrap(&1, depth + 1))
+      else: Enum.map(value, &rewrite(&1, depth + 1))
   end
 
-  defp wrap(value, depth) when is_tuple(value) do
+  defp rewrite(value, depth) when is_tuple(value) do
     value
     |> Tuple.to_list()
-    |> Enum.map(&wrap(&1, depth + 1))
+    |> Enum.map(&rewrite(&1, depth + 1))
     |> List.to_tuple()
   end
 
-  defp wrap(value, depth) when is_map(value) do
-    Map.new(value, fn {key, item} -> {wrap(key, depth + 1), wrap(item, depth + 1)} end)
+  defp rewrite(value, depth) when is_map(value) do
+    Map.new(value, fn {key, item} -> {rewrite(key, depth + 1), rewrite(item, depth + 1)} end)
   end
 
-  defp wrap(value, _depth), do: local_value(value)
+  defp rewrite(value, _depth), do: local_value(value)
 
   @doc false
   @spec unwrap(term()) :: term()

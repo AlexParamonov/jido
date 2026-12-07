@@ -77,3 +77,9 @@ Check focused facets of the [reviewed public promises](../../../guides/public-ap
 - **must:** Report only capabilities that the execution host gives to an Action callback. Ordinary execution reports no wait capability. Wait hosts report the wait capability, including through nested Flow and Invoke calls. Strip caller and bound values for the reserved `:jido_exec_capabilities` key and internal wait-host key. Return false for missing, unknown, or malformed capability lists. Require a map Action context.
 - **kind:** security
 - **status:** active
+
+### jido.execution.I26 — Fact identity stays bounded as execution data grows
+- **scope:** `Jido.Exec.run/4, Jido.Exec.Fact, Runic.Workflow.Fact`
+- **must:** Hash a fact whose value fits the local identity bound as that value, with the digest recorded before the bound. Hash a larger value as one bounded content reference that keeps the whole value for execution, distinguishes different content, and is chosen without regard to field order, while a map fact value keeps its own keys so Runic can still project component ports from it. A Join of bounded facts encodes inside Runic's document limits. Never truncate or drop execution data, and never hide a value that Runic cannot represent.
+- **kind:** persisted-format
+- **status:** active

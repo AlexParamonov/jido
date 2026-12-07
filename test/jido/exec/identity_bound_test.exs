@@ -1,0 +1,213 @@
+defmodule Jido.Exec.IdentityBoundTest do
+  @moduledoc """
+  A fact's identity document is the fact value itself while it fits Jido's identity
+  bound. A larger value becomes one bounded content reference so that every Jido
+  fact payload digest, and the Runic Join of a few of them, always encodes.
+  See obligation `jido.execution.I26`.
+  """
+
+  use Covenant.Case, component: "jido.execution", async: true
+
+  alias Jido.Exec
+  alias Jido.Exec.Fact
+  alias Jido.Exec.Fact.LocalValue
+  alias Jido.Session
+  alias Jido.Test.Conversation
+  alias Runic.Identity.Canonical
+  alias Runic.Workflow.Fact, as: RunicFact
+
+  # Jido's per-fact identity bound in canonical items, well under Runic's
+  # 100_000-item document limit.
+  @identity_bound 8_192
+  @canonical_limit 100_000
+  @epoch 1_700_000_000_000
+
+  defmodule Carry do
+    use Jido.Action,
+      id: "jido/test/exec/identity-bound/carry",
+      name: "identity_bound_carry",
+      description: "Carry one conversation document onward",
+      schema: Jido.Joi.map(),
+      output_schema: Jido.Joi.map()
+
+    @impl true
+    def run(params, _context), do: {:ok, params}
+  end
+
+  defmodule Merge do
+    use Jido.Action,
+      id: "jido/test/exec/identity-bound/merge",
+      name: "identity_bound_merge",
+      description: "Read both carried conversations",
+      schema: Jido.Joi.map(),
+      output_schema: Jido.Joi.map()
+
+    @impl true
+    def run(%{left: %{document: left}, right: %{document: right}}, _context) do
+      {:ok, %{left_entries: length(left["thread"]["entries"]), right_entries: length(right["thread"]["entries"])}}
+    end
+  end
+
+  defmodule ConversationFlow do
+    @moduledoc """
+    Two branches each carry one encoded Session; `merge` needs both, so Runic joins
+    them and hashes both documents into one fact payload.
+    """
+
+    use Jido.Flow,
+      id: "jido/test/exec/identity-bound/conversation",
+      vsn: 1,
+      name: "identity_bound_conversation",
+      description: "Two conversation carriers joined by one consumer",
+      schema: Jido.Joi.map(),
+      output_schema: Jido.Joi.map()
+
+    flow do
+      step "left", action: Carry, params: %{document: input(:left_document)}
+      step "right", action: Carry, params: %{document: input(:right_document)}
+      step "merge", action: Merge, params: %{left: result("left"), right: result("right")}
+      output result("merge")
+    end
+  end
+
+  @tag obligation: "jido.execution.I26"
+  test "a Join of long conversation documents settles and keeps both histories" do
+    left = Conversation.document(61, 1_100)
+    right = Conversation.document(55, 1_100)
+
+    # Each contribution encodes on its own; only the Join document is over the limit.
+    for document <- [left, right] do
+      assert encodes?(document, @canonical_limit)
+      refute encodes?(document, @identity_bound)
+    end
+
+    assert {:ok, %{left_entries: 61, right_entries: 55}} =
+             Exec.run(ConversationFlow, %{left_document: left, right_document: right})
+  end
+
+  @tag obligation: "jido.execution.I26"
+  test "an oversized fact becomes one bounded reference and keeps its full value" do
+    value = turn_fact(20, 1_000)
+    localized = Fact.localize(value)
+
+    # The result envelope keeps its keys, so Runic still projects its ports from
+    # it, and the turn inside becomes one bounded reference.
+    assert %{value: %LocalValue{value: carried}, effects: [], control: :none} = localized
+    assert carried === value.value
+
+    fact = RunicFact.new(value: localized, ancestry: {:node, "parent"})
+    assert Fact.value(fact) === value
+    assert fact.payload_digest.domain == :payload
+    assert encodes?(payload_document(localized), @identity_bound + 32)
+
+    assert fact.payload_digest ==
+             RunicFact.new(value: Fact.localize(value), ancestry: {:node, "parent"}).payload_digest
+
+    refute fact.payload_digest ==
+             RunicFact.new(value: Fact.localize(turn_fact(20, 1_001)), ancestry: {:node, "parent"}).payload_digest
+  end
+
+  @tag obligation: "jido.execution.I26"
+  test "a fact at the bound keeps its structural identity and one over does not" do
+    at_bound = list_with_items(@identity_bound)
+    over_bound = list_with_items(@identity_bound + 1)
+
+    assert Fact.localize(at_bound) === at_bound
+    assert %LocalValue{value: ^over_bound} = Fact.localize(over_bound)
+  end
+
+  @tag obligation: "jido.execution.I26"
+  test "a portable Session struct carrier stays inside the identity bound" do
+    # A caller-owned Session struct can ride in Agent state, and its identity
+    # document is its whole encoded Thread.
+    value = %{agent_state: %{session: Conversation.session(20, 1_000)}, note: "turn"}
+    localized = Fact.localize(value)
+
+    assert %{note: "turn", agent_state: %LocalValue{value: carried}} = localized
+    assert carried === value.agent_state
+
+    fact = RunicFact.new(value: localized, ancestry: {:node, "parent"})
+    assert Fact.value(fact) === value
+    assert fact.payload_digest.domain == :payload
+  end
+
+  @tag obligation: "jido.execution.I26"
+  test "the bound does not hide a document Runic cannot represent" do
+    dated = Session.put_metadata(Session.new(id: "dated", now: @epoch), %{day: ~D[2026-11-19]})
+
+    assert_raise Runic.Identity.CanonicalError, fn ->
+      RunicFact.new(value: Fact.localize(%{session: dated}), ancestry: {:node, "parent"})
+    end
+  end
+
+  @tag obligation: "jido.execution.I26"
+  test "one value gets one identity however its fields were built" do
+    document = Conversation.document(20, 1_000)
+    reordered = rebuilt_in_other_order(document)
+
+    assert reordered == document
+    assert Fact.localize(reordered) === Fact.localize(document)
+    assert digest_hex(Fact.localize(reordered)) == digest_hex(Fact.localize(document))
+  end
+
+  @tag obligation: "jido.execution.I26"
+  test "a fact inside the bound keeps the identity digest recorded before the bound" do
+    # Payload digests recorded at the pinned upstream commit, for one fact and for
+    # a two-way Join of it. They must not change, or a retained continuation fails
+    # rehydration verification against its stored digests.
+    pins = [
+      {0, "1cf26812a7439662c8a5c585ea27d0aed308e64f321c9e9d792e885ddf757d5b",
+       "a2ec487ec2d68833c4aeaf677031473557519276b68fd6277122bc2348ac617e"},
+      {21, "e82f46c62bcc4ffcabcd155fbb9c578aff6f737ad37e0a4043019a0bfc346e6d",
+       "e8c7b7d5d30ac55d6d45467f57cee728e7fbf291fa93c4418cedbac55a6aceae"},
+      {100, "b6abb6a2306779acf7dc6dbd7fbf621a186fe42b6326e286e83c2b15a8e7f803",
+       "8cb2efbe04715e319a04766327f62a9b5477ed207f94efd85b1cb2957c0cc89c"}
+    ]
+
+    for {rounds, fact_digest, join_digest} <- pins do
+      localized = Fact.localize(turn_fact(rounds))
+      assert digest_hex(localized) == fact_digest, "#{rounds}-round fact identity changed"
+      assert digest_hex([localized, localized]) == join_digest, "#{rounds}-round Join identity changed"
+    end
+  end
+
+  defp turn_fact(0), do: %{value: %{answer: 42, notes: ["a", "b"]}, effects: [], control: :none}
+
+  defp turn_fact(entries), do: turn_fact(entries, 20)
+
+  defp turn_fact(entries, lines) do
+    %{
+      value: %{turn: %{session: Conversation.document(entries, lines), session_owner: :agent, tool_attempts: []}},
+      effects: [],
+      control: :none
+    }
+  end
+
+  # Same content, every map rebuilt from its pairs in the opposite order.
+  defp rebuilt_in_other_order(value) when is_map(value) and not is_struct(value) do
+    value
+    |> Enum.reverse()
+    |> Map.new(fn {key, item} -> {key, rebuilt_in_other_order(item)} end)
+  end
+
+  defp rebuilt_in_other_order(value) when is_list(value), do: Enum.map(value, &rebuilt_in_other_order/1)
+
+  defp rebuilt_in_other_order(value), do: value
+
+  # Exactly `items` canonical items: one list node plus one item per element.
+  defp list_with_items(items), do: List.duplicate([], items - 1)
+
+  defp payload_document(value), do: %{codec: :runic_canonical, schema_version: 1, value: value}
+
+  defp digest_hex(value) do
+    %Runic.Identity{digest: digest} = RunicFact.new(value: value, ancestry: {:node, "parent"}).payload_digest
+    Elixir.Base.encode16(digest, case: :lower)
+  end
+
+  defp encodes?(value, max_items) do
+    _ = Canonical.encode!(value, max_items: max_items)
+    true
+  rescue
+    _ -> false
+  end
+end

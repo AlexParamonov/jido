@@ -146,11 +146,26 @@ defmodule Jido.Session do
   @spec encode_for_runic(t()) :: {:ok, map()} | {:error, :invalid_session | :invalid_session_identity}
   def encode_for_runic(%__MODULE__{} = session) do
     document = encode(session)
-    _canonical = Canonical.encode!(document)
+    probe_identity(document)
+  rescue
+    ArgumentError -> {:error, :invalid_session}
+  end
+
+  # Only a document that is too many items to expand is accepted on its way to a
+  # reference: Jido.Exec.Fact hashes a value over its identity item bound as one
+  # bounded content reference, so the length of the history must not invalidate the
+  # Session. Every other refusal stands as before, so a document that is too large
+  # to carry, too deep, or holds a value with no portable identity at all is still
+  # reported before the caller pays for a model call.
+  defp probe_identity(document) do
+    _ = Canonical.encode!(document)
     {:ok, document}
   rescue
-    CanonicalError -> {:error, :invalid_session_identity}
-    ArgumentError -> {:error, :invalid_session}
+    error in CanonicalError ->
+      case error.reason do
+        {:limit, :item_count, _} -> {:ok, document}
+        _reason -> {:error, :invalid_session_identity}
+      end
   end
 
   defp encode_thread!(thread) do

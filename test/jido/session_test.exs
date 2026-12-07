@@ -3,6 +3,7 @@ defmodule Jido.SessionTest do
 
   alias Jido.{Agent, Session, Thread}
   alias Jido.Test.AI.SimpleAgent
+  alias Jido.Test.Conversation
   alias Jido.Thread.Entry
 
   @tag obligation: "jido.conversation.I1"
@@ -372,5 +373,21 @@ defmodule Jido.SessionTest do
     assert_raise ArgumentError, "invalid session", fn ->
       Session.new(id: "", now: 1)
     end
+  end
+
+  @tag obligation: "jido.conversation.I3"
+  test "encode_for_runic rejects values Runic cannot represent, not a long history" do
+    # One retained conversation whose document is larger than one canonical
+    # identity document: Jido hashes such a value as a bounded content reference,
+    # so it stays a valid Session for a request.
+    long = Conversation.session(60, 2_000)
+    assert {:ok, document} = Session.encode_for_runic(long)
+    assert document == Session.encode(long)
+
+    # A value with no portable identity is still refused before model work.
+    dated = Session.put_metadata(Session.new(id: "dated", now: 10), %{day: ~D[2026-11-19]})
+    assert {:error, :invalid_session_identity} = Session.encode_for_runic(dated)
+
+    assert {:error, :invalid_session} = Session.encode_for_runic(%{Session.new(id: "negative", now: 10) | rev: -1})
   end
 end
