@@ -240,18 +240,11 @@ defmodule Jido.Exec.IdentityBoundTest do
 
   @tag obligation: "jido.execution.I26"
   test "a fact value map of about 1_000 keys keeps its data outside the bound" do
-    # Referencing every field costs 8 items per key, so past ~1_000 keys the fact document
-    # is over the bound even fully referenced. It keeps its data and still encodes for
-    # Runic; it is outside what the bound promises, as ADR-0025 says.
-    for keys <- [1_000, 1_100] do
-      value = Map.new(1..keys, fn key -> {:"day#{key}", list_with_items(8)} end)
-      refute encodes?(value, @identity_bound)
-
-      localized = Fact.localize(value)
-      assert Fact.value(RunicFact.new(value: localized, ancestry: {:node, "parent"})) === value
-      assert encodes?(localized, @canonical_limit)
-      assert bounded?(localized) == keys <= 1_000
-    end
+    # Referencing every field costs 8 items per key, so past about 1,000 keys the fact
+    # document is over the bound even fully referenced: 1_000 keys stay inside, 1_100 do
+    # not. Either way the fact keeps its data and encodes for Runic on its own.
+    assert fact_bounded_at_keys(1_000)
+    refute fact_bounded_at_keys(1_100)
   end
 
   @tag obligation: "jido.execution.I26"
@@ -374,12 +367,22 @@ defmodule Jido.Exec.IdentityBoundTest do
     Elixir.Base.encode16(digest, case: :lower)
   end
 
+  # A fact value of `keys` keys, each field small: over the bound as written, so every
+  # field is referenced. Says whether the fully referenced document is inside the bound.
+  defp fact_bounded_at_keys(keys) do
+    value = Map.new(1..keys, fn key -> {:"day#{key}", list_with_items(8)} end)
+    refute encodes?(value, @identity_bound)
+    localized = Fact.localize(value)
+
+    assert Fact.value(RunicFact.new(value: localized, ancestry: {:node, "parent"})) === value
+    assert encodes?(localized, @canonical_limit)
+    encodes?(localized, @identity_bound)
+  end
+
   defp encodes?(value, max_items) do
     _ = Canonical.encode!(value, max_items: max_items)
     true
   rescue
     _ -> false
   end
-
-  defp bounded?(value), do: encodes?(value, @identity_bound)
 end
