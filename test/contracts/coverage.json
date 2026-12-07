@@ -4147,20 +4147,24 @@
         "jido.execution.I26": {
           "failing": 0,
           "kind": "persisted_format",
-          "passing": 10,
+          "passing": 14,
           "status": "active",
           "testable": true,
           "tests": [
+            "test a Flow whose output map is keyed by data Runic cannot encode still runs",
             "test a Join of long conversation documents settles and keeps both histories",
             "test a durable execution resumes a fact whose identity is a bounded reference",
             "test a fact at the bound keeps its structural identity and one over does not",
             "test a fact inside the bound keeps the identity digest recorded before the bound",
+            "test a fact value map of about 1_000 keys keeps its data outside the bound",
             "test a fact whose fields each fit the bound is bounded as a whole too",
             "test a portable Session struct carrier stays inside the identity bound",
             "test a wide Join of facts that are over the bound together settles with every branch",
+            "test an over-bound fact bounds a key Runic cannot encode the way an in-bound fact does",
             "test an oversized fact becomes one bounded reference and keeps its full value",
             "test one value gets one identity however its fields were built",
-            "test the bound does not hide a document Runic cannot represent"
+            "test the bound does not hide a document Runic cannot represent",
+            "test the bound leaves room for 12 maximum-size facts in one Join document"
           ]
         }
       }

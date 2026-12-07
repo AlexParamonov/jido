@@ -25,9 +25,10 @@ defmodule Jido.Exec.Fact do
   @local_identity %{jido: %{identity_mode: :local}}
   @max_local_depth 32
   # A fact's identity document is its value while that whole document fits this bound. A
-  # larger map keeps its keys and references what does not fit, so no fact document goes
-  # over it. 8_192 keeps 12 bounded facts inside Runic.Identity.Canonical's 100_000-item
-  # document limit, which is what a Runic Join of one Turn's facts has to satisfy.
+  # larger map keeps its keys and references every field, which costs 8 items per key, so
+  # the bound holds for a value map of at most 1_023 keys. 8_192 keeps 12 bounded facts
+  # inside Runic.Identity.Canonical's 100_000-item document limit, which is what a Runic
+  # Join of one Turn's facts has to satisfy.
   @max_identity_items 8_192
 
   @doc false
@@ -79,11 +80,13 @@ defmodule Jido.Exec.Fact do
   end
 
   # A map keeps its keys: Runic projects a component's value, effects and control
-  # ports from the fact value, and Jido reads that envelope back. Every value that
-  # does not fit the bound becomes one bounded content reference. A value that is
-  # not a map has no such contract, so it becomes one reference as a whole.
+  # ports from the fact value, and Jido reads that envelope back. Every field that does
+  # not fit the bound becomes one bounded content reference, and every key is rewritten
+  # exactly as the in-bound rewrite rewrites it, so a key Runic cannot encode becomes a
+  # reference too. A value that is not a map has no such contract, so it becomes one
+  # reference as a whole.
   defp bound_fields(value) when is_map(value) and not is_struct(value) do
-    bounded = Map.new(value, fn {key, field} -> {key, bounded_field(field)} end)
+    bounded = Map.new(value, fn {key, field} -> {rewrite(key, 1), bounded_field(field)} end)
 
     # Fields that fit on their own kept their structure, so a few of them together can
     # still put the fact over the bound. Then every field becomes a reference, which holds
@@ -93,7 +96,8 @@ defmodule Jido.Exec.Fact do
 
   defp bound_fields(value), do: local_value(value)
 
-  defp referenced_fields(value), do: Map.new(value, fn {key, field} -> {key, local_value(field)} end)
+  defp referenced_fields(value),
+    do: Map.new(value, fn {key, field} -> {rewrite(key, 1), local_value(field)} end)
 
   defp bounded_field(field) do
     rewritten = rewrite(field, 1)

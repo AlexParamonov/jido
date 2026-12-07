@@ -3,7 +3,8 @@ defmodule Jido.Exec.IdentityBoundTest do
   A fact's identity document is the fact value itself while that whole document fits
   Jido's identity bound. A larger value is referenced field by field, and every field is
   referenced when those references do not fit together, so every Jido fact payload digest,
-  and the Runic Join of up to 12 of them, always encodes. See obligation `jido.execution.I26`.
+  and the Runic Join of up to 12 of them, always encodes for a fact value map of at most
+  1_023 keys. See obligation `jido.execution.I26`.
   """
 
   use Covenant.Case, component: "jido.execution", async: true
@@ -66,6 +67,38 @@ defmodule Jido.Exec.IdentityBoundTest do
     end
   end
 
+  defmodule DayIndex do
+    use Jido.Action,
+      id: "jido/test/exec/identity-bound/day-index",
+      name: "identity_bound_day_index",
+      description: "Return one day-keyed index as its own output map",
+      schema: Jido.Joi.map(),
+      output_schema: Jido.Joi.map()
+
+    @impl true
+    def run(%{index: index}, _context), do: {:ok, index}
+  end
+
+  defmodule DayIndexFlow do
+    @moduledoc """
+    `output result("index")` returns the Action's own map, so its keys become the
+    fact value's own keys: where an over-bound fact meets a key Runic cannot encode.
+    """
+
+    use Jido.Flow,
+      id: "jido/test/exec/identity-bound/day-index",
+      vsn: 1,
+      name: "identity_bound_day_index_flow",
+      description: "Carry one day-keyed index to the Flow output",
+      schema: Jido.Joi.map(),
+      output_schema: Jido.Joi.map()
+
+    flow do
+      step "index", action: DayIndex, params: %{index: input(:index)}
+      output result("index")
+    end
+  end
+
   defmodule ConversationFlow do
     @moduledoc """
     Two branches each carry one encoded Session; `merge` needs both, so Runic joins
@@ -116,7 +149,7 @@ defmodule Jido.Exec.IdentityBoundTest do
     fact = RunicFact.new(value: localized, ancestry: {:node, "parent"})
     assert Fact.value(fact) === value
     assert fact.payload_digest.domain == :payload
-    assert encodes?(payload_document(localized), @identity_bound + 32)
+    assert encodes?(payload_document(localized), @identity_bound)
 
     assert fact.payload_digest ==
              RunicFact.new(value: Fact.localize(value), ancestry: {:node, "parent"}).payload_digest
@@ -144,7 +177,7 @@ defmodule Jido.Exec.IdentityBoundTest do
     # The envelope keeps its keys, so Runic still projects the component ports, and the
     # fact document stays inside the bound one fact contributes to a Join.
     assert Enum.sort(Map.keys(localized)) == [:control, :effects, :value]
-    assert encodes?(payload_document(localized), @identity_bound + 32)
+    assert encodes?(payload_document(localized), @identity_bound)
     assert Fact.value(RunicFact.new(value: localized, ancestry: {:node, "parent"})) === value
   end
 
@@ -170,6 +203,55 @@ defmodule Jido.Exec.IdentityBoundTest do
     assert carried == Map.new(Enum.zip(names, 1..width))
     assert Enum.map(effects, & &1.index) == Enum.to_list(1..width)
     assert Enum.all?(effects, &(&1.payload === payload))
+  end
+
+  @tag obligation: "jido.execution.I26"
+  test "an over-bound fact bounds a key Runic cannot encode the way an in-bound fact does" do
+    # A key with no portable Runic identity is a reference in a rewritten fact value, and
+    # the over-bound path rewrites keys too, so it stays a reference rather than raising.
+    value = day_index(@field_items)
+
+    for {_key, field} <- value, do: assert(encodes?(field, @identity_bound))
+    refute encodes?(value, @identity_bound)
+
+    localized = Fact.localize(value)
+    fact = RunicFact.new(value: localized, ancestry: {:node, "parent"})
+
+    assert encodes?(payload_document(localized), @identity_bound)
+    assert Fact.value(fact) === value
+  end
+
+  @tag obligation: "jido.execution.I26"
+  test "a Flow whose output map is keyed by data Runic cannot encode still runs" do
+    index = day_index(@field_items)
+    assert {:ok, ^index} = Exec.run(DayIndexFlow, %{index: index})
+  end
+
+  @tag obligation: "jido.execution.I26"
+  test "the bound leaves room for 12 maximum-size facts in one Join document" do
+    # A Join's value is the list of its contributions' values, so the bound decides the
+    # widest Join of maximum-size facts that still encodes inside Runic's document limit.
+    at_bound = Fact.localize(list_with_items(@identity_bound))
+    assert at_bound === list_with_items(@identity_bound)
+
+    assert encodes?(List.duplicate(at_bound, 12), @canonical_limit)
+    refute encodes?(List.duplicate(at_bound, 13), @canonical_limit)
+  end
+
+  @tag obligation: "jido.execution.I26"
+  test "a fact value map of about 1_000 keys keeps its data outside the bound" do
+    # Referencing every field costs 8 items per key, so past ~1_000 keys the fact document
+    # is over the bound even fully referenced. It keeps its data and still encodes for
+    # Runic; it is outside what the bound promises, as ADR-0025 says.
+    for keys <- [1_000, 1_100] do
+      value = Map.new(1..keys, fn key -> {:"day#{key}", list_with_items(8)} end)
+      refute encodes?(value, @identity_bound)
+
+      localized = Fact.localize(value)
+      assert Fact.value(RunicFact.new(value: localized, ancestry: {:node, "parent"})) === value
+      assert encodes?(localized, @canonical_limit)
+      assert bounded?(localized) == keys <= 1_000
+    end
   end
 
   @tag obligation: "jido.execution.I26"
@@ -282,6 +364,9 @@ defmodule Jido.Exec.IdentityBoundTest do
   # Exactly `items` canonical items: one list node plus one item per element.
   defp list_with_items(items), do: List.duplicate([], items - 1)
 
+  # A day-keyed index over the fact bound, keyed by a value Runic cannot encode.
+  defp day_index(items), do: %{~D[2026-11-19] => list_with_items(items), :reserve => list_with_items(items)}
+
   defp payload_document(value), do: %{codec: :runic_canonical, schema_version: 1, value: value}
 
   defp digest_hex(value) do
@@ -295,4 +380,6 @@ defmodule Jido.Exec.IdentityBoundTest do
   rescue
     _ -> false
   end
+
+  defp bounded?(value), do: encodes?(value, @identity_bound)
 end
